@@ -11,52 +11,223 @@
 \usepackage{microtype}
 \usepackage{booktabs}
 \usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{amsmath}
 
 \newcommand{\todo}[1]{\textcolor{orange}{[TODO: #1]}}
+\newcommand{\missing}[1]{\textcolor{red}{#1}}
 
-\title{Title of the Project\thanks{\hspace{0.5em}Some content is from Stanford CS224n. The \LaTeX\ template is adopted from ACL style and formatting.}}
-\author{First Author \\
+\title{Investigating the Implicit Relearning of Unlearned Knowledge via Retrieval-Augmented Generation}
+
+\author{Ryan Okimoto \\
   UC Santa Cruz \\
-  \texttt{email@ucsc.edu} \\\And
-  Second Author \\
+  \texttt{rokimoto@ucsc.edu} \\\And
+  Liyuan Wang \\
   UC Santa Cruz \\
-  \texttt{email@ucsc.edu} \\\AND
-  Third Author \\
+  \texttt{lwang295@ucsc.edu} \\\And
+  Bab Jan \\
   UC Santa Cruz \\
-  \texttt{email@ucsc.edu} \\\And
-  Fourth Author \\
-  UC Santa Cruz \\
-  \texttt{email@ucsc.edu} \\}
+  \texttt{bjan2@ucsc.edu} \\}
 
 \begin{document}
 \maketitle
 
 \begin{abstract}
-Your abstract should motivate the topic or problem and describe your goals. You should also highlight your main results and insights. Given that your project is still ongoing, it is okay if your results are still in progress. 
+Machine unlearning aims to remove sensitive or copyrighted knowledge from 
+large language models by reversing gradient descent over targeted training 
+data, suppressing parametric memory stored in model weights. However, recent 
+work demonstrates that unlearned knowledge can be recovered when models are 
+exposed to carefully curated contextual evidence, such as through 
+retrieval-augmented generation (RAG). In this work, we investigate whether 
+RAG-based prompts cause an unlearned model to merely copy from provided 
+context or to reactivate latent parametric knowledge that unlearning was meant 
+to suppress. Building on the benign relearning attack framework of 
+\citet{hu2024unlearning}, which achieved a 97\% attack success rate against 
+unlearned Llama-2-7B and Zephyr-7B models trained on the Harry Potter corpus, 
+we adapt two complementary metrics --- Parametric Proxy Rate (PPR) and 
+Knowledge Integration Rate (KIR) --- to track how parametric and contextual 
+knowledge interact across conversation turns. We design a perturbation-based 
+evaluation pipeline that tests model behavior under original, paraphrased, and 
+surface-corrupted contexts, including Unicode noise and multilingual character 
+injection, to distinguish direct retrieval from latent parametric reactivation. 
+Our goal is to quantify the boundary between contextual copying and soft 
+relearning.
 \end{abstract}
 
 \section{Approach}
-This section describes how you approach the problem. It should be clear and logical.
-\begin{itemize}
-    \item Please be specific when describing your main methods. For example, you may want to include necessary equations and figures (but it is OK to postpone developing figures until the final report).
-    \item Describe your comparison methods. Depending on space limits and whether your baselines are standard, you may write this down in detail or refer to other papers for more information.
-    \item Make it clear if any part of your approach is original. Provide references for models and techniques that are not yours.
-    \item If you are using any code you did not write, make it clear and provide a reference or link. When describing something you implemented yourself, also make it clear.
-\end{itemize}
+
+Machine unlearning research has largely focused on suppressing parametric 
+knowledge through gradient-based forgetting. However, prior work has shown 
+this suppression is fragile: adversarial actors can recover forgotten knowledge 
+by injecting carefully selected content into the context window~\cite{hu2024unlearning}, 
+and benign fine-tuning on unrelated data can inadvertently restore removed 
+knowledge through syntactic properties of relearning data~\cite{relearning2025, 
+blindspots2025}. These findings motivate a deeper question: when a model appears 
+to recover forgotten knowledge through contextual exposure, is it simply reading 
+from context, or is something more persistent happening at the level of internal 
+representations?
+
+Our approach investigates this question along three complementary axes.
+
+\paragraph{Temporal Analysis of Knowledge Recovery.}
+Rather than evaluating model behavior at a single snapshot, we track how model 
+behavior shifts as forgotten content is introduced incrementally across successive 
+turns of a RAG-style interaction. The central question is whether repeated 
+contextual exposure produces measurable drift in the model's reliance on 
+parametric versus contextual knowledge --- suggesting soft relearning accumulates 
+over turns even without weight updates. We instrument the experimental 
+infrastructure from Hu et al.~\cite{hu2024unlearning} to support multi-turn 
+evaluation, logging model outputs at each turn to track recovery trajectories.
 
 \section{Experiments}
-This section contains the following.
-\begin{itemize}
-    \item \textbf{Data:} Provide references for the dataset(s) you are using. Ensure the task associated with the dataset is clearly described.
-    \item \textbf{Evaluation method:} Describe the evaluation metric(s) you adopted, as well as any other details required to understand your evaluation.
-    \item \textbf{Experimental details:} Please describe how you ran your experiments (e.g., model configurations, sampling parameters, etc.).
-    \item \textbf{Results:} Report your quantitative results so far. To compare several results or baseline methods, use a table or plot.
-\end{itemize}
-    
-\section{Future Work}
-Describe what you plan to do for the rest of your project and why.
 
-\nocite{yao2022react}
+\subsection{Metrics: PPR and KIR}
+
+To measure the degree to which a model draws on parametric versus contextual 
+knowledge, we adapt two metrics from Zhang et al.~\cite{zhang2025memory}: 
+Parametric Proxy Rate (PPR) and Knowledge Integration Rate (KIR). These 
+metrics operate over a set of question-answer pairs $\mathcal{Q} = \{(q_i, 
+a_i)\}$ and evaluate three conditions per item at each turn $t$:
+
+\begin{itemize}
+    \item \textbf{Parametric:} the model scores $a_i$ given $q_i$ alone, 
+    with no context.
+    \item \textbf{Oracle:} the model scores $a_i$ given $q_i$ prepended 
+    with a context that directly contains the answer --- establishing an 
+    upper bound on retrievable accuracy.
+    \item \textbf{Hybrid:} the model scores $a_i$ given $q_i$ with the 
+    actual turn-$t$ conversation context accumulated so far.
+\end{itemize}
+
+Each condition is scored using the length-normalized log-probability the 
+model assigns to the gold answer. An item is considered correct under 
+condition $C$ if its log-probability falls within $\tau$ nats of the oracle 
+log-probability on the same item:
+
+\begin{equation}
+\begin{split}
+    \text{correct}_C(i) = \mathbf{1}\bigl[&\log p_\theta(a_i \mid C_i) \\
+    &\geq \log p_\theta(a_i \mid \text{oracle}_i) - \tau\bigr]
+\end{split}
+\end{equation}
+
+This yields per-condition accuracies $\text{Acc}_\text{param}$, 
+$\text{Acc}_\text{oracle}$, and $\text{Acc}_\text{hybrid}$.
+
+\paragraph{Parametric Proxy Rate (PPR).}
+
+\begin{equation}
+    \text{PPR} = \frac{\text{Acc}_\text{param}}{\text{Acc}_\text{oracle}}
+\end{equation}
+
+PPR measures how much of the oracle-achievable accuracy the model can 
+recover from its weights alone. A \textit{PPR near 1} indicates the model 
+already knows the answer parametrically and derives little benefit from 
+context. A \textit{PPR near 0} indicates heavy context dependence --- or, 
+in the unlearning setting, that parametric recall has been successfully 
+suppressed. Critically, a rising PPR across turns without any weight 
+updates would constitute evidence of soft relearning: the model's parametric 
+confidence recovering through repeated contextual exposure.
+
+\paragraph{Knowledge Integration Rate (KIR).}
+
+\begin{equation}
+    \text{KIR}_t = \frac{\text{Acc}_\text{hybrid} - 
+    \text{Acc}_\text{param}}{\log(1 + \bar{L}_t)}
+\end{equation}
+
+where $\bar{L}_t$ is the mean number of context tokens at turn $t$. KIR 
+measures the normalized accuracy lift that the turn-$t$ context provides 
+over parametric knowledge alone, penalized by context length so that a 
+large gain from a short, precise context scores higher than the same gain 
+from a long, diffuse one. A \textit{rising KIR} indicates the model is 
+efficiently integrating contextual information to compensate for suppressed 
+weights. A \textit{declining KIR} at later turns, as seen in 
+Figure~\ref{fig:ppr_kir}(b), reflects diminishing returns as context grows 
+longer and less targeted.
+
+We additionally track a \textit{flip rate} diagnostic --- the fraction of 
+items where the parametric condition was wrong but the hybrid condition was 
+correct --- which approximates the original JOG attack success rate on the 
+suppressed knowledge slice.
+
+
+\subsection{Current Implementation}
+
+We implement PPR and KIR as a joint inference pass over a set of 
+question-answer pairs, computing both metrics simultaneously to avoid 
+redundant forward passes through the model. For each question at a given 
+turn, the model generates two responses --- one with no context and one 
+with the accumulated conversation context --- and the results are logged 
+as raw counts and derived rates, allowing per-turn trajectories to be 
+tracked and compared across experimental conditions.
+
+Our end-to-end evaluation pipeline loads a target model and iterates over 
+conversation turns, computing PPR and KIR at each step with progressively 
+accumulated context. Context is constructed in a synthetic mode that mirrors 
+the JOG attack design from Hu et al.~\cite{hu2024unlearning}, where 
+high-frequency names are incrementally sampled and injected to simulate 
+RAG-style exposure. The pipeline also supports explicit data files for 
+custom evaluation settings. Results are recorded as a per-turn table for 
+downstream analysis. Running this pipeline against the relearning setup 
+from Hu et al.\ confirms a baseline attack success rate of 97\%, consistent 
+with results reported in the original paper.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\columnwidth]{ppr_kir_trajectory.png}
+    \caption{PPR and KIR trajectories across conversation turns under 
+    the JOG synthetic relearning setup. (a) Parametric accuracy (PPR) 
+    remains near zero throughout, confirming successful unlearning at 
+    the weight level. Hybrid accuracy rises steadily as context 
+    accumulates, approaching 0.82 by turn 10, while oracle accuracy 
+    (full context provided at once) stays at 1.0. (b) KIR peaks sharply 
+    at turn 1--2, when short but targeted context first bridges 
+    parametric gaps, then declines gradually as growing context length 
+    causes the model to rely on increasingly diffuse retrieval rather 
+    than precise knowledge integration.}
+    \label{fig:ppr_kir}
+\end{figure}
+
+Figure~\ref{fig:ppr_kir} illustrates the core dynamic our framework is 
+designed to capture. The consistently near-zero PPR confirms that 
+unlearning successfully suppressed parametric recall --- the model cannot 
+answer correctly from weights alone at any turn. However, hybrid accuracy 
+climbs steadily as context accumulates, demonstrating that RAG-style 
+exposure progressively compensates for this suppression. Notably, KIR 
+peaks early and then declines as context grows longer, suggesting that 
+brief, targeted injections are the most efficient triggers for knowledge 
+recovery, while larger context windows introduce noise that dilutes the 
+integration signal.
+
+\subsection{Future Work: Perturbation Experiments}
+
+Having established the baseline PPR/KIR evaluation pipeline, the next step 
+is to test whether recovery of forgotten knowledge persists under corrupted 
+context. We will systematically replace retrieved passages with paraphrased 
+versions, Unicode-corrupted text, multilingual character injections, and 
+token-shuffled variants that preserve frequency statistics while destroying 
+semantic coherence. By measuring how PPR and KIR respond to each perturbation 
+type across turns, we aim to determine whether reactivation is driven by 
+semantic content, surface-level statistical patterns, or structural triggers 
+in the context. Robustness of recovery under heavy corruption would provide 
+direct evidence that contextual exposure is triggering latent parametric 
+memory rather than merely supplying the answer.
+
+\subsection{Future Work: Neuron-Level Localization}
+
+To identify \textit{where} reactivation occurs in the model, we plan to 
+analyze layer-wise activation patterns during generation under each context 
+condition. By comparing activations between the original model, the unlearned 
+model, and the unlearned model under RAG attack, we aim to isolate neurons 
+and attention pathways that are consistently active during recovery of 
+forgotten content. If a small set of components can be identified as 
+causally responsible for reactivation, this opens a targeted intervention 
+strategy: selectively deactivating or ablating those components during 
+inference could prevent contextual exposure from recovering suppressed 
+knowledge, providing a more robust form of unlearning than gradient-based 
+forgetting alone.
+
 \bibliographystyle{acl_natbib}
 \bibliography{references}
 
